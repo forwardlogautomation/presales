@@ -69,7 +69,9 @@ dl.facts{display:grid;grid-template-columns:130px 1fr;gap:8px 10px;margin:0}dl.f
 .overlay{position:fixed;inset:0;background:rgba(20,28,22,.45);z-index:40;display:flex;align-items:flex-end;justify-content:center}
 .sheet{background:#fff;width:100%;max-width:640px;max-height:92vh;overflow:auto;border-radius:18px 18px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom));animation:up .18s ease-out}
 @keyframes up{from{transform:translateY(24px);opacity:.4}to{transform:none;opacity:1}}
-@media (prefers-reduced-motion:reduce){.sheet{animation:none}}
+.sheet.nudge{animation:nudge .3s ease}
+@keyframes nudge{0%,100%{transform:none}25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
+@media (prefers-reduced-motion:reduce){.sheet,.sheet.nudge{animation:none}}
 .sheet h3{margin:0 0 4px;font-size:17px}.sheet .sub{color:var(--muted);font-size:13px;margin-bottom:6px}
 .sheet .btns{display:flex;gap:8px;margin-top:16px}.sheet .btns .btn{flex:1}
 .chipsel{display:flex;flex-wrap:wrap;gap:6px}.chipsel button{border:1.5px solid var(--line);background:#fff;border-radius:999px;padding:8px 12px;font:inherit;font-size:13px;font-weight:600;color:var(--grey);cursor:pointer;min-height:40px}
@@ -304,7 +306,7 @@ function requireLogin() {
 }
 function signOut() {
   if (!confirm('Sign out of Presales Pipeline?')) return;
-  ls('fl_auth', null); ls(LIST_CACHE, null); _auth = null;
+  ls('fl_auth', null); ls(LIST_CACHE, null); ls('pp_proj_cache_v1', null); _auth = null;
   loadGsi().then(function () { google.accounts.id.disableAutoSelect(); }).catch(function () { }).then(function () { location.reload(); });
 }
 function renderChip() {
@@ -331,8 +333,21 @@ function api(fn, args) {
 function openSheet(html, onClose) {
   var o = document.createElement('div'); o.className = 'overlay';
   o.innerHTML = '<div class="sheet" role="dialog">' + html + '</div>';
-  function close() { o.remove(); if (onClose) onClose(); }
-  o.addEventListener('mousedown', function (e) { if (e.target === o) close(); });
+  // Once something is typed or picked, a click outside the form no longer closes it (only Cancel does),
+  // so a stray click never wipes what was keyed in.
+  o.dirty = false;
+  var mark = function () { o.dirty = true; };
+  o.addEventListener('input', mark); o.addEventListener('change', mark);
+  o.addEventListener('click', function (e) { var b = e.target.closest && e.target.closest('.sheet button'); if (b && b.id !== 'cx' && b.id !== 'go') mark(); });
+  function close() { o.remove(); if (onClose) onClose(); if (window.afterSheet) afterSheet(); }
+  var downOut = false;
+  o.addEventListener('mousedown', function (e) { downOut = e.target === o; });
+  o.addEventListener('click', function (e) {
+    if (e.target !== o || !downOut) return;
+    if (!o.dirty) { close(); return; }
+    var s = o.querySelector('.sheet'); s.classList.remove('nudge'); void s.offsetWidth; s.classList.add('nudge');
+    toast('Your info is kept. Tap Cancel to close.');
+  });
   document.body.appendChild(o);
   o.close = close;
   return o;
@@ -533,12 +548,54 @@ function renderListBoard() {
 function defaultTarget(p) { return p.stage < 6 ? p.stage + 1 : 3; }
 
 /* ================= PROJECT PAGE ================= */
-function showProject(id) {
+// Speed: a project opens at once from what this device already has (the last copy of that project, or its
+// row in the list), then the fresh copy from the server replaces it. Buttons that change the project wait
+// for the fresh copy, so nothing is saved over out-of-date data. After a save the page stays as it is
+// while the fresh copy loads, instead of going blank.
+var PROJ_CACHE = 'pp_proj_cache_v1', PROJ_KEEP = 40;
+function projCache() { try { var c = JSON.parse(ls(PROJ_CACHE) || 'null'), a = _auth || readAuth(); if (c && a && c.email === a.email && c.items) return c; } catch (e) { } return { email: (_auth || readAuth() || {}).email, items: {} }; }
+function putProj(r) {
+  try {
+    var c = projCache(); r.at = Date.now(); c.items[r.project.id] = r;
+    var ids = Object.keys(c.items).sort(function (x, y) { return c.items[y].at - c.items[x].at; });
+    ids.slice(PROJ_KEEP).forEach(function (k) { delete c.items[k]; });
+    var s = JSON.stringify(c); if (s.length < 1500000) ls(PROJ_CACHE, s);
+  } catch (e) { }
+}
+function seedProject(id) {
+  var hit = projCache().items[id];
+  if (hit && hit.project) return { project: capNames(hit.project), timeline: hit.timeline || [] };
+  var p = S.projects.filter(function (x) { return x.id === id; })[0];
+  return p ? { project: Object.assign({}, p), timeline: null } : null;
+}
+function mergeIntoList(p) { S.projects.forEach(function (x, i) { if (x.id === p.id) S.projects[i] = Object.assign({}, x, p); }); }
+var PROJ_TOK = 0;
+window.afterSheet = function () { if (S.renderLater && /^#p=/.test(location.hash) && S.cur) { S.renderLater = false; renderProject(); } };
+function showProject(id, keep) {
   $('#main').classList.remove('wide');
   document.querySelector('header.top').classList.remove('wide');
-  $('#fabwrap').innerHTML = ''; $('#main').innerHTML = '<div class="empty">Loading…</div>';
-  loadCfg().then(function () { return api('getProject', [id]); }).then(function (r) { capNames(r.project); S.cur = r; renderProject(); })
-    .catch(function (e) { toast(e.message, true); location.hash = ''; });
+  var tok = ++PROJ_TOK, onScreen = keep && S.cur && S.cur.project.id === id;
+  S.curFresh = false;
+  if (onScreen) lockProject(true);
+  else {
+    var seed = S.cfg && seedProject(id);
+    if (seed) { S.cur = seed; renderProject(); }
+    else { S.cur = null; $('#fabwrap').innerHTML = ''; $('#main').innerHTML = '<div class="empty">Loading…</div>'; }
+  }
+  Promise.all([loadCfg(), api('getProject', [id])]).then(function (x) {
+    var r = x[1];
+    capNames(r.project); putProj(r); mergeIntoList(r.project);
+    if (tok !== PROJ_TOK || location.hash !== '#p=' + encodeURIComponent(id)) return;   // the user has moved on
+    S.cur = r; S.curFresh = true;
+    if (document.querySelector('.overlay')) S.renderLater = true; else renderProject();
+  }).catch(function (e) {
+    if (tok !== PROJ_TOK) return;
+    toast(e.message, true);
+    if (!S.cur) location.hash = ''; else lockProject(false);
+  });
+}
+function lockProject(on) {
+  $$('.stagebar button, .seg [data-step], #edit, #mvb, #holdb, #undo').forEach(function (b) { b.disabled = on; });
 }
 var SOLS = ['AIRROB', 'TSORT', '3D SORTER', 'AUTOMATIC PUTWALL', 'WHEEL SORTER', '4-WAY SHUTTLE'];
 function solPicker(id, cur) {
@@ -555,6 +612,7 @@ function capNames(p) { p.client = String(p.client || '').toUpperCase(); p.soluti
 function fact(k, v) { return v ? '<dt>' + k + '</dt><dd>' + v + '</dd>' : ''; }
 function renderProject() {
   var p = S.cur.project, tl = S.cur.timeline;
+  if (!p.stageName && S.cfg) p.stageName = S.cfg.stages[p.stage] || '';
   $('#title').textContent = String(p.client).toUpperCase();
   var chips = '<span class="chip brand">' + esc(p.stage + ' ' + p.stageName) + '</span>';
   if (p.stage === 5 && p.step) chips += '<span class="chip ' + (p.step === 'Presented' ? 'info' : 'warn') + '">' + (p.step === 'Presented' ? 'Presented' : 'Pending to present') + '</span>';
@@ -578,7 +636,7 @@ function renderProject() {
   f += fact('SE PIC', esc(p.sePic)); f += fact('Sales PIC', esc(p.salesPic)); f += fact('Priority', esc(p.priority)); f += fact('Target date', fmtDate(p.targetDate, true));
   f += fact('Remarks', esc(p.remarks)); f += fact('Last updated', fmtDate(p.lastUpdated, true) + (p.updatedBy ? ' \u00b7 ' + esc(p.updatedBy) : ''));
   h += '<div class="card"><h2>Details</h2><dl class="facts">' + f + '</dl></div>';
-  h += '<div class="card"><h2>Timeline</h2>' + (tl.length ? '<ul class="tl">' + tl.map(function (t, i) {
+  h += '<div class="card"><h2>Timeline</h2>' + (!tl ? '<div class="empty">Loading history…</div>' : tl.length ?'<ul class="tl">' + tl.map(function (t, i) {
     var lab = { create: 'Added', move: 'Moved', revision: 'Revision', step: 'Proposal step', hold: 'On hold', revive: 'Revived', update: 'Update', edit: 'Edited', import: 'Imported', undo: 'Undo' }[t.type] || t.type;
     var arrow = t.fromStage && t.toStage && String(t.fromStage) !== String(t.toStage) ? ' \u00b7 ' + esc(S.cfg.stages[t.fromStage]) + ' \u2192 ' + esc(S.cfg.stages[t.toStage]) : '';
     return '<li class="' + (t.undone ? 'undone' : '') + '"><div class="d">' + fmtDate(t.date, true) + ' \u00b7 <b>' + lab + '</b>' + arrow + (t.user ? ' \u00b7 ' + esc(t.user) : '') + (t.undone ? ' \u00b7 undone' : '') + '</div>' + (t.note ? '<div class="n">' + esc(t.note) + '</div>' : '') +
@@ -587,7 +645,7 @@ function renderProject() {
   $('#main').innerHTML = h;
   $('#fabwrap').innerHTML = '<div class="actionbar noprint"><button class="btn" id="upd">Add update</button><button class="btn sec" id="mvb">Move stage</button>' +
     (p.stage < 6 ? '<button class="btn sec" id="holdb">' + (p.onHold ? 'Revive' : 'On hold') + '</button>' : '') + '</div>';
-  var reload = function () { S.projects = []; showProject(p.id); };
+  var reload = function () { showProject(p.id, true); };
   $('#back').onclick = goList;
   $('#edit').onclick = function () { openEdit(p, reload); };
   $$('.stagebar button').forEach(function (bt) { bt.onclick = function () { var to = +bt.dataset.to; if (to === p.stage) { toast('Already at this stage'); return; } openMove(p, to, reload); }; });
@@ -599,6 +657,7 @@ function renderProject() {
     if (!confirm('Undo the latest change?')) return;
     api('undoLast', [p.id]).then(function () { toast('Undone'); reload(); }).catch(function (e) { toast(e.message, true); });
   };
+  if (!S.curFresh) lockProject(true);
 }
 
 /* ================= SHEETS ================= */
@@ -609,7 +668,7 @@ function submitBtn(o, label, fn, after) {
     Promise.resolve().then(fn).then(function () { o.close(); toast(label + ' saved'); if (after) after(); })
       .catch(function (e) { b.disabled = false; b.textContent = prev; toast(e.message, true); });
   };
-  $('#cx', o).onclick = function () { o.close(); };
+  $('#cx', o).onclick = function () { if (o.dirty && !confirm('Discard what you typed?')) return; if (o.onDiscard) o.onDiscard(); o.close(); };
 }
 
 function openMove(p, to, after) {
@@ -682,20 +741,35 @@ function openEdit(p, after) {
     return api('saveProject', [f]);
   }, after);
 }
+// The New project form is saved on this device as you type, so closing it by mistake or reloading the page
+// never loses it; it is cleared once the project is added or you discard it.
+var NEW_DRAFT = 'pp_new_draft_v1';
 function openNew() {
-  var c = S.cfg, step = 'Pending';
-  var o = openSheet('<h3>New project</h3><div class="sub">Add a project or lead. You can fill the rest later.</div><label>Client</label><input id="n_client" placeholder="Client name"><label>Solution</label>' + solPicker('n_solution', '') + '<label>Project ID (optional)</label><input id="n_projectId" placeholder="Leave blank for a lead">' +
-    '<label>Starting stage</label><select id="n_stage">' + [1, 2, 3, 4, 5, 6].map(function (n) { return '<option value="' + n + '"' + (n === 1 ? ' selected' : '') + '>' + n + ' ' + esc(c.stages[n]) + '</option>'; }).join('') + '</select><div id="n_step"></div>' +
-    '<div class="row"><div><label>Sales PIC</label><input id="n_salesPic"></div><div><label>Date</label><input type="date" id="n_date" value="' + todayIso() + '"></div></div><label>Note (optional)</label><textarea id="n_note"></textarea><div class="btns"><button class="btn sec" id="cx">Cancel</button><button class="btn" id="go">Add project</button></div>');
+  var c = S.cfg, step = 'Pending', d = null;
+  try { d = JSON.parse(ls(NEW_DRAFT) || 'null'); } catch (e) { }
+  d = d || {};
+  var o = openSheet('<h3>New project</h3><div class="sub">Add a project or lead. You can fill the rest later.</div>' + (d.at ? '<div class="hint">Restored what you typed earlier.</div>' : '') + '<label>Client</label><input id="n_client" placeholder="Client name" value="' + esc(d.client || '') + '"><label>Solution</label>' + solPicker('n_solution', d.solution || '') + '<label>Project ID (optional)</label><input id="n_projectId" placeholder="Leave blank for a lead" value="' + esc(d.projectId || '') + '">' +
+    '<label>Starting stage</label><select id="n_stage">' + [1, 2, 3, 4, 5, 6].map(function (n) { return '<option value="' + n + '"' + (n === (+d.stage || 1) ? ' selected' : '') + '>' + n + ' ' + esc(c.stages[n]) + '</option>'; }).join('') + '</select><div id="n_step"></div>' +
+    '<div class="row"><div><label>Sales PIC</label><input id="n_salesPic" value="' + esc(d.salesPic || '') + '"></div><div><label>Date</label><input type="date" id="n_date" value="' + esc(d.date || todayIso()) + '"></div></div><label>Note (optional)</label><textarea id="n_note">' + esc(d.note || '') + '</textarea><div class="btns"><button class="btn sec" id="cx">Cancel</button><button class="btn" id="go">Add project</button></div>');
+  var v = function (k) { return $('#n_' + k, o).value; };
+  function saveDraft() {
+    var x = { client: v('client'), solution: v('solution'), projectId: v('projectId'), stage: v('stage'), step: step, salesPic: v('salesPic'), date: v('date'), note: v('note'), at: Date.now() };
+    ls(NEW_DRAFT, x.client.trim() || x.solution || x.projectId.trim() || x.salesPic.trim() || x.note.trim() ? JSON.stringify(x) : null);
+  }
   wireSol(o, 'n_solution'); var sel = $('#n_stage', o);
-  sel.onchange = function () {
-    $('#n_step', o).innerHTML = +sel.value === 5 ? '<label>Proposal step</label><div class="seg"><button data-s="Pending" class="on">Pending to present</button><button data-s="Presented">Presented</button></div>' : '';
-    step = 'Pending'; $$('#n_step button', o).forEach(function (b) { b.onclick = function () { step = b.dataset.s; $$('#n_step button', o).forEach(function (x) { x.classList.toggle('on', x === b); }); }; });
-  };
+  function drawStep(s) {
+    step = s || 'Pending';
+    $('#n_step', o).innerHTML = +sel.value === 5 ? '<label>Proposal step</label><div class="seg"><button data-s="Pending" class="' + (step === 'Pending' ? 'on' : '') + '">Pending to present</button><button data-s="Presented" class="' + (step === 'Presented' ? 'on' : '') + '">Presented</button></div>' : '';
+    $$('#n_step button', o).forEach(function (b) { b.onclick = function () { step = b.dataset.s; $$('#n_step button', o).forEach(function (x) { x.classList.toggle('on', x === b); }); saveDraft(); }; });
+  }
+  sel.onchange = function () { drawStep('Pending'); };
+  drawStep(d.step);
+  if (d.at) o.dirty = true;
+  o.addEventListener('input', saveDraft); o.addEventListener('change', saveDraft);
+  o.onDiscard = function () { ls(NEW_DRAFT, null); };
   submitBtn(o, 'Project', function () {
-    var v = function (k) { return $('#n_' + k, o).value; };
     return api('saveProject', [{ client: v('client').toUpperCase(), solution: v('solution').toUpperCase(), projectId: v('projectId'), stage: +v('stage'), step: step, salesPic: v('salesPic'), date: v('date'), presentedDate: v('date'), statusNote: v('note') }])
-      .then(function (r) { S.projects = []; location.hash = '#p=' + encodeURIComponent(r.id); });
+      .then(function (r) { ls(NEW_DRAFT, null); location.hash = '#p=' + encodeURIComponent(r.id); });
   });
 }
 boot();
