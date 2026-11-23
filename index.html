@@ -424,7 +424,7 @@ function cardHtml(p) {
   chips += flagChips(p);
   var na = p.nextAction || p.statusNote || '';
   return '<li class="pj w-' + waitClass(p) + '" data-id="' + esc(p.id) + '"><div class="main"><div class="t1"><b>' + esc(p.client) + '</b> <span class="muted">' + esc(p.solution) + (p.projectId ? ' \u00b7 #' + esc(p.projectId) : '') + '</span></div><div class="chips">' + chips + '</div><div class="clock">' + [clockText(p), p.salesPic ? 'Sales: ' + esc(p.salesPic) : ''].filter(Boolean).join(' \u00b7 ') + '</div>' + (na ? '<div class="na">' + (p.nextAction ? 'Next: ' : '') + esc(na) + '</div>' : '') + '</div>' +
-    (p.stage < 6 ? '<button class="btn sm sec mv" data-id="' + esc(p.id) + '">Move</button>' : '') + '</li>';
+    (p.stage < 6 ? '<button class="btn sm sec mv" data-id="' + esc(p.id) + '">Update</button>' : '') + '</li>';
 }
 var FILTERS = [['me', 'My plate'], ['sales', 'Sales'], ['client', 'Client'], ['internal', 'Internal'], ['hold', 'On hold'], ['pending', 'Pending to present'], ['presented', 'Presented']];
 function loadFs() {
@@ -493,7 +493,7 @@ function renderListStage() {
   $('#hh', m).onchange = function () { S.hideHold = this.checked; ls('pp_hidehold', this.checked ? '1' : '0'); renderList(); };
   var qi = $('#q', m); qi.oninput = function () { S.q = this.value; var pos = this.selectionStart; renderList(); var n = $('#q'); n.focus(); n.setSelectionRange(pos, pos); };
   $$('li.pj', m).forEach(function (li) { li.onclick = function (e) { if (e.target.closest('.mv')) return; location.hash = '#p=' + encodeURIComponent(li.dataset.id); }; });
-  $$('.mv', m).forEach(function (bt) { bt.onclick = function (e) { e.stopPropagation(); var p = S.projects.filter(function (x) { return x.id === bt.dataset.id; })[0]; openMove(p, defaultTarget(p), function () { showList(); }); }; });
+  $$('.mv', m).forEach(function (bt) { bt.onclick = function (e) { e.stopPropagation(); var p = S.projects.filter(function (x) { return x.id === bt.dataset.id; })[0]; openUpdate(p, null, function () { showList(); }); }; });
   $('#fabwrap').innerHTML = '<button class="btn fab noprint" id="newbtn">+ New project</button>';
   $('#newbtn').onclick = openNew;
 }
@@ -538,7 +538,7 @@ function renderListBoard() {
       e.preventDefault(); col.classList.remove('over');
       var id = e.dataTransfer.getData('text/plain'), p = S.projects.filter(function (x) { return x.id === id; })[0], to = +col.dataset.stage;
       if (!p || p.stage === to) return;
-      openMove(p, to, function () { showList(); });
+      openUpdate(p, { to: to }, function () { showList(); });
     };
   });
   $$('li.pj', m).forEach(function (li) { li.onclick = function () { location.hash = '#p=' + encodeURIComponent(li.dataset.id); }; });
@@ -595,7 +595,7 @@ function showProject(id, keep) {
   });
 }
 function lockProject(on) {
-  $$('.stagebar button, .seg [data-step], #edit, #mvb, #holdb, #undo').forEach(function (b) { b.disabled = on; });
+  $$('.stagebar button, .seg [data-step], #edit, #upd, #holdb, #undo').forEach(function (b) { b.disabled = on; });
 }
 var SOLS = ['AIRROB', 'TSORT', '3D SORTER', 'AUTOMATIC PUTWALL', 'WHEEL SORTER', '4-WAY SHUTTLE'];
 function solPicker(id, cur) {
@@ -619,11 +619,11 @@ function renderProject() {
   chips += p.onHold ? '<span class="chip">On hold' + (p.holdReason ? ': ' + esc(p.holdReason) : '') + '</span>' : waitChip(p);
   if (p.solutionRev > 1) chips += '<span class="chip">v' + p.solutionRev + '</span>';
   chips += flagChips(p);
-  var h = '<div class="row noprint" style="margin-bottom:10px"><button class="btn sm sec" id="back" style="flex:0 0 auto">\u2190 Pipeline</button><button class="btn sm sec" id="edit" style="flex:0 0 auto;margin-left:auto">Edit details</button></div>';
+  var h = '<div class="row noprint" style="margin-bottom:10px"><button class="btn sm sec" id="back" style="flex:0 0 auto">\u2190 Pipeline</button><button class="btn sm sec" id="edit" style="flex:0 0 auto;margin-left:auto">Details</button></div>';
   h += '<div class="card"><div style="font-size:18px;font-weight:800;text-transform:uppercase">' + esc(p.client) + '</div><div class="muted">' + esc(p.solution) + (p.projectId ? ' \u00b7 #' + esc(p.projectId) : ' \u00b7 lead, no project ID yet') + '</div><div class="chips">' + chips + '</div><div class="clock muted" style="margin-top:8px">' + clockText(p) + '</div></div>';
   h += '<div class="card"><h2>Stage</h2><div class="stagebar">' + [1, 2, 3, 4, 5, 6].map(function (n) { return '<button data-to="' + n + '" class="' + (n === p.stage ? 'on' : '') + '"><b>' + n + '</b>' + esc(S.cfg.stages[n]).replace(' \u2013 ', '<br>') + '</button>'; }).join('') + '</div>';
   if (p.stage === 5) h += '<div class="seg"><button data-step="Pending" class="' + (p.step === 'Pending' ? 'on' : '') + '">Pending to present</button><button data-step="Presented" class="' + (p.step === 'Presented' ? 'on' : '') + '">Presented</button></div>';
-  h += '<div class="muted" style="margin-top:8px">Tap any stage to move there, forward or back.</div></div>';
+  h += '<div class="muted" style="margin-top:8px">Tap a stage to update and move there, forward or back.</div></div>';
   var f = '';
   f += fact('Waiting on', p.stage === 6 ? '' : esc(p.waitingOn));
   if (p.stage < 6) {
@@ -643,15 +643,14 @@ function renderProject() {
       (i === 0 && t.canUndo ? '<button class="btn sm sec" id="undo" style="margin-top:6px">Undo this</button>' : '') + '</li>';
   }).join('') + '</ul>' : '<div class="empty">No history yet.</div>') + '</div>' + footerHtml();
   $('#main').innerHTML = h;
-  $('#fabwrap').innerHTML = '<div class="actionbar noprint"><button class="btn" id="upd">Add update</button><button class="btn sec" id="mvb">Move stage</button>' +
+  $('#fabwrap').innerHTML = '<div class="actionbar noprint"><button class="btn" id="upd">Update</button>' +
     (p.stage < 6 ? '<button class="btn sec" id="holdb">' + (p.onHold ? 'Revive' : 'On hold') + '</button>' : '') + '</div>';
   var reload = function () { showProject(p.id, true); };
   $('#back').onclick = goList;
   $('#edit').onclick = function () { openEdit(p, reload); };
-  $$('.stagebar button').forEach(function (bt) { bt.onclick = function () { var to = +bt.dataset.to; if (to === p.stage) { toast('Already at this stage'); return; } openMove(p, to, reload); }; });
-  $$('.seg [data-step]').forEach(function (bt) { bt.onclick = function () { if (bt.dataset.step !== p.step) openStep(p, bt.dataset.step, reload); }; });
-  $('#upd').onclick = function () { openUpdate(p, reload); };
-  $('#mvb').onclick = function () { openMove(p, defaultTarget(p), reload); };
+  $$('.stagebar button').forEach(function (bt) { bt.onclick = function () { openUpdate(p, { to: +bt.dataset.to }, reload); }; });
+  $$('.seg [data-step]').forEach(function (bt) { bt.onclick = function () { openUpdate(p, { to: 5, step: bt.dataset.step }, reload); }; });
+  $('#upd').onclick = function () { openUpdate(p, null, reload); };
   if ($('#holdb')) $('#holdb').onclick = function () { p.onHold ? openRevive(p, reload) : openHold(p, reload); };
   if ($('#undo')) $('#undo').onclick = function () {
     if (!confirm('Undo the latest change?')) return;
@@ -671,47 +670,56 @@ function submitBtn(o, label, fn, after) {
   $('#cx', o).onclick = function () { if (o.dirty && !confirm('Discard what you typed?')) return; if (o.onDiscard) o.onDiscard(); o.close(); };
 }
 
-function openMove(p, to, after) {
-  var cfg = S.cfg, m = { to: to, step: 'Pending', pd: todayIso(), date: todayIso(), mode: 'revision', rt: 0, reason: '', waiting: '', note: '' };
-  var o = openSheet('<div id="mv"></div>');
+// One Update form for everything that changes week to week: what happened, the stage (stay or move),
+// the proposal step, waiting on and next action. The stage bar, the list's Update button and dragging a
+// card on the Board all open this same form, so stage, waiting on and next action are always set together.
+function defWaitFor(to, step) { return to === 5 ? (step === 'Presented' ? 'Client' : 'Sales') : (S.cfg.defaultWaiting[to] || 'None'); }
+function openUpdate(p, pre, after) {
+  pre = pre || {};
+  var cfg = S.cfg, cur = p.stage, curStep = p.step || 'Pending';
+  var u = { to: pre.to || cur, step: pre.step || (pre.to === 5 && cur !== 5 ? 'Pending' : curStep), pd: todayIso(), date: todayIso(), mode: 'revision', rt: 0, reason: '', waiting: '', note: '', next: p.nextAction || '' };
+  var o = openSheet('<div id="up"></div>');
+  function changed() { return u.to !== cur || (u.to === 5 && cur === 5 && u.step !== curStep); }
   function draw() {
-    var back = m.to < p.stage, rev = back && m.mode === 'revision';
-    var defWait = m.to === 5 ? (m.step === 'Presented' ? 'Client' : 'Sales') : cfg.defaultWaiting[m.to];
-    var h = '<h3>Move ' + esc(p.client) + '</h3><div class="sub">Now: ' + esc(p.stage + ' ' + p.stageName) + (p.stage === 5 && p.step ? ' (' + p.step + ')' : '') + '</div>';
-    h += '<label>Move to</label><div class="chipsel" id="tochips">' + [1, 2, 3, 4, 5, 6].map(function (n) { return '<button data-to="' + n + '" class="' + (n === m.to ? 'on' : '') + '">' + n + ' ' + esc(cfg.stages[n]) + '</button>'; }).join('') + '</div>';
-    if (m.to === 5) {
-      h += '<label>Proposal step</label><div class="seg" id="stepseg"><button data-s="Pending" class="' + (m.step === 'Pending' ? 'on' : '') + '">Pending to present</button><button data-s="Presented" class="' + (m.step === 'Presented' ? 'on' : '') + '">Presented</button></div>';
-      if (m.step === 'Presented') h += '<label>Presented date</label><input type="date" id="pd" value="' + esc(m.pd) + '">';
+    var back = u.to < cur, rev = back && u.mode === 'revision';
+    var wait = u.waiting || (changed() ? defWaitFor(u.to, u.step) : (p.waitingOn || defWaitFor(u.to, u.step)));
+    var h = '<h3>Update · ' + esc(p.client) + '</h3><div class="sub">Now: ' + esc(cur + ' ' + (cfg.stages[cur] || '')) + (cur === 5 && p.step ? ' (' + (p.step === 'Presented' ? 'Presented' : 'Pending to present') + ')' : '') + (p.onHold ? ' · on hold' : '') + '</div>';
+    h += '<label>What happened?</label><textarea id="nt" placeholder="Type it your way, short is fine">' + esc(u.note) + '</textarea>';
+    h += '<label>Stage</label><div class="chipsel" id="tochips">' + [1, 2, 3, 4, 5, 6].map(function (n) { return '<button data-to="' + n + '" class="' + (n === u.to ? 'on' : '') + '">' + n + ' ' + esc(cfg.stages[n]) + (n === cur ? ' · now' : '') + '</button>'; }).join('') + '</div>';
+    if (u.to === 5) {
+      h += '<label>Proposal step</label><div class="seg" id="stepseg"><button data-s="Pending" class="' + (u.step === 'Pending' ? 'on' : '') + '">Pending to present</button><button data-s="Presented" class="' + (u.step === 'Presented' ? 'on' : '') + '">Presented</button></div>';
+      if (u.step === 'Presented' && cur !== 5) h += '<label>Presented date</label><input type="date" id="pd" value="' + esc(u.pd) + '">';
     }
-    h += '<label>Date of this move</label><input type="date" id="dt" value="' + esc(m.date) + '">';
-    if (back) h += '<label>This move is a</label><div class="seg" id="modeseg"><button data-m="revision" class="' + (m.mode === 'revision' ? 'on' : '') + '">Revision</button><button data-m="correction" class="' + (m.mode === 'correction' ? 'on' : '') + '">Correction</button></div><div class="muted" style="margin-top:6px">Revision: the client asked for changes, so the version goes up. Correction: fixing a wrong stage, no new version.</div>';
+    if (back) h += '<label>Moving back is a</label><div class="seg" id="modeseg"><button data-m="revision" class="' + (u.mode === 'revision' ? 'on' : '') + '">Revision</button><button data-m="correction" class="' + (u.mode === 'correction' ? 'on' : '') + '">Correction</button></div><div class="muted" style="margin-top:6px">Revision: the client asked for changes, so the version goes up. Correction: fixing a wrong stage, no new version.</div>';
     if (rev) {
       var rts = cfg.revisionTypes;
-      h += '<label>Revision type</label><select id="rt">' + rts.map(function (t, i) { return '<option value="' + i + '"' + (i === m.rt ? ' selected' : '') + '>' + esc(t.label) + '</option>'; }).join('') + '</select>';
-      if (rts[m.rt].stage !== m.to) h += '<div class="hint">This type of revision usually goes back to stage ' + rts[m.rt].stage + ' (' + esc(cfg.stages[rts[m.rt].stage]) + ').</div>';
-      h += '<label>Reason</label><input id="rs" placeholder="What did the client ask for?" value="' + esc(m.reason) + '">';
+      h += '<label>Revision type</label><select id="rt">' + rts.map(function (t, i) { return '<option value="' + i + '"' + (i === u.rt ? ' selected' : '') + '>' + esc(t.label) + '</option>'; }).join('') + '</select>';
+      if (rts[u.rt].stage !== u.to) h += '<div class="hint">This type of revision usually goes back to stage ' + rts[u.rt].stage + ' (' + esc(cfg.stages[rts[u.rt].stage]) + ').</div>';
+      h += '<label>Reason</label><input id="rs" placeholder="What did the client ask for?" value="' + esc(u.reason) + '">';
     }
-    h += '<label>Waiting on</label><select id="wo">' + opts(cfg.waitingOn, m.waiting || defWait) + '</select>';
-    h += '<label>Note (optional)</label><textarea id="nt" placeholder="Rough notes are fine">' + esc(m.note) + '</textarea>';
-    h += '<div class="btns"><button class="btn sec" id="cx">Cancel</button><button class="btn" id="go">Move</button></div>';
-    var box = $('#mv', o); box.innerHTML = h;
-    $$('#tochips button', box).forEach(function (b) { b.onclick = function () { m.to = +b.dataset.to; m.waiting = ''; draw(); }; });
-    $$('#stepseg button', box).forEach(function (b) { b.onclick = function () { m.step = b.dataset.s; m.waiting = ''; draw(); }; });
-    $$('#modeseg button', box).forEach(function (b) { b.onclick = function () { m.mode = b.dataset.m; draw(); }; });
-    if ($('#rt', box)) $('#rt', box).onchange = function () { m.rt = +this.value; draw(); };
-    var bind = function (id, key) { var el = $('#' + id, box); if (el) el.oninput = function () { m[key] = this.value; }; };
-    bind('pd', 'pd'); bind('dt', 'date'); bind('rs', 'reason'); bind('wo', 'waiting'); bind('nt', 'note');
-    submitBtn(o, 'Move', function () {
-      if (m.to === p.stage) throw new Error('Pick a different stage');
-      if (rev && !m.reason.trim()) throw new Error('Give a short reason for the revision');
-      return api('moveStage', [p.id, m.to, { date: m.date, step: m.step, presentedDate: m.pd, isRevision: rev, revisionType: rev ? cfg.revisionTypes[m.rt].label : '', revisionReason: m.reason, waitingOn: m.waiting || defWait, note: m.note, rawNote: m.note }]);
+    if (u.to < 6) h += '<div class="row"><div><label>Waiting on</label><select id="wo">' + opts(cfg.waitingOn, wait) + '</select></div><div><label>Date</label><input type="date" id="dt" value="' + esc(u.date) + '"></div></div>' +
+      '<label>Next action</label><input id="na" value="' + esc(u.next) + '" placeholder="Who does what next, e.g. Nic: send SKU master">';
+    else h += '<label>Date</label><input type="date" id="dt" value="' + esc(u.date) + '">';
+    h += '<div class="btns"><button class="btn sec" id="cx">Cancel</button><button class="btn" id="go">' + (u.to !== cur ? 'Save & move' : 'Save update') + '</button></div>';
+    var box = $('#up', o); box.innerHTML = h;
+    $$('#tochips button', box).forEach(function (b) { b.onclick = function () { u.to = +b.dataset.to; if (u.to === 5 && cur !== 5) u.step = 'Pending'; if (u.to === cur) u.step = curStep; u.waiting = ''; draw(); }; });
+    $$('#stepseg button', box).forEach(function (b) { b.onclick = function () { u.step = b.dataset.s; u.waiting = ''; draw(); }; });
+    $$('#modeseg button', box).forEach(function (b) { b.onclick = function () { u.mode = b.dataset.m; draw(); }; });
+    if ($('#rt', box)) $('#rt', box).onchange = function () { u.rt = +this.value; draw(); };
+    var bind = function (id, key) { var el = $('#' + id, box); if (el) el.oninput = el.onchange = function () { u[key] = this.value; }; };
+    bind('pd', 'pd'); bind('dt', 'date'); bind('rs', 'reason'); bind('wo', 'waiting'); bind('nt', 'note'); bind('na', 'next');
+    submitBtn(o, 'Update', function () {
+      var note = u.note.trim(), next = u.next.trim(), w = u.to < 6 ? ($('#wo', box) ? $('#wo', box).value : wait) : 'None';
+      if (u.to < 6 && !p.onHold && !next) throw new Error('Add the next action: who does what next');
+      if (rev && !u.reason.trim()) throw new Error('Give a short reason for the revision');
+      var nx = u.to < 6 ? next : undefined;
+      if (u.to !== cur) return api('moveStage', [p.id, u.to, { date: u.date, step: u.step, presentedDate: u.pd, isRevision: rev, revisionType: rev ? cfg.revisionTypes[u.rt].label : '', revisionReason: u.reason, waitingOn: w, note: note, rawNote: note, nextAction: nx }]);
+      if (cur === 5 && u.step !== curStep) return api('setStep', [p.id, u.step, { date: u.date, note: note, rawNote: note, waitingOn: w, nextAction: nx }]);
+      if (!note && next === (p.nextAction || '') && w === p.waitingOn) throw new Error('Nothing to save yet: type what happened or change something');
+      return api('addUpdate', [p.id, { note: note, rawNote: note, nextAction: nx, waitingOn: w, date: u.date }]);
     }, after);
   }
   draw();
-}
-function openStep(p, step, after) {
-  var o = openSheet('<h3>' + (step === 'Presented' ? 'Mark as presented' : 'Back to pending to present') + '</h3><div class="sub">' + esc(p.client) + '</div><label>' + (step === 'Presented' ? 'Presented date' : 'Date') + '</label><input type="date" id="dt" value="' + todayIso() + '"><label>Note (optional)</label><textarea id="nt" placeholder="e.g. Presented to client, deck sent"></textarea><div class="btns"><button class="btn sec" id="cx">Cancel</button><button class="btn" id="go">Save</button></div>');
-  submitBtn(o, 'Step', function () { return api('setStep', [p.id, step, { date: $('#dt', o).value, note: $('#nt', o).value, rawNote: $('#nt', o).value }]); }, after);
 }
 function openHold(p, after) {
   var o = openSheet('<h3>Put on hold</h3><div class="sub">' + esc(p.client) + ' keeps its stage, so reviving puts it back where it was.</div><label>Reason</label><div class="chipsel" id="rs">' + S.cfg.holdReasons.map(function (r, i) { return '<button data-r="' + esc(r) + '"' + (i === 0 ? ' class="on"' : '') + '>' + esc(r) + '</button>'; }).join('') + '</div><label>Date</label><input type="date" id="dt" value="' + todayIso() + '"><label>Note (optional)</label><textarea id="nt"></textarea><div class="btns"><button class="btn sec" id="cx">Cancel</button><button class="btn" id="go">Put on hold</button></div>');
@@ -723,16 +731,13 @@ function openRevive(p, after) {
   var o = openSheet('<h3>Revive project</h3><div class="sub">' + esc(p.client) + ' returns to ' + esc(p.stage + ' ' + p.stageName) + '. The idle-days clock restarts today.</div><label>Date</label><input type="date" id="dt" value="' + todayIso() + '"><label>Note (optional)</label><textarea id="nt" placeholder="Why is it back?"></textarea><div class="btns"><button class="btn sec" id="cx">Cancel</button><button class="btn" id="go">Revive</button></div>');
   submitBtn(o, 'Revive', function () { return api('setHold', [p.id, false, { date: $('#dt', o).value, note: $('#nt', o).value, rawNote: $('#nt', o).value }]); }, after);
 }
-function openUpdate(p, after) {
-  var o = openSheet('<h3>Add update</h3><div class="sub">' + esc(p.client) + ' \u00b7 ' + esc(p.solution) + '</div><label>What happened?</label><textarea id="nt" placeholder="Type it your way, short is fine"></textarea><label>Next action</label><input id="na" value="' + esc(p.nextAction) + '" placeholder="Who does what next, e.g. Nic: send SKU master"><label>Date of update</label><input type="date" id="dt" value="' + todayIso() + '"><div class="btns"><button class="btn sec" id="cx">Cancel</button><button class="btn" id="go">Save update</button></div>');
-  submitBtn(o, 'Update', function () { var n = $('#nt', o).value, nx = $('#na', o).value.trim(); if (!nx && !p.onHold && p.stage < 6) throw new Error('Add the next action: who does what next'); return api('addUpdate', [p.id, { note: n, rawNote: n, nextAction: nx, date: $('#dt', o).value }]); }, after);
-}
 function openEdit(p, after) {
   var c = S.cfg;
-  var o = openSheet('<h3>Edit details</h3><div class="sub">Stage changes are done with Move stage, so they stay in the timeline.</div>' +
+  var o = openSheet('<h3>Project details</h3><div class="sub">Info that rarely changes. Stage, waiting on and next action are set with Update, so they stay in the timeline.</div>' +
     '<label>Client</label><input id="f_client" value="' + esc(p.client) + '"><label>Solution</label>' + solPicker('f_solution', p.solution) + '<label>Project ID</label><input id="f_projectId" value="' + esc(p.projectId) + '" placeholder="Leave blank for a lead">' +
-    '<div class="row"><div><label>Waiting on</label><select id="f_waitingOn">' + opts(c.waitingOn, p.waitingOn) + '</select></div><div><label>Priority</label><select id="f_priority"><option></option>' + opts(c.priority, p.priority) + '</select></div></div>' +
-    '<div class="row"><div><label>Data status</label><select id="f_dataStatus"><option></option>' + opts(c.dataStatus, p.dataStatus) + '</select></div><div><label>Target date</label><input type="date" id="f_targetDate" value="' + esc(p.targetDate) + '"></div></div>' +
+    '<input type="hidden" id="f_waitingOn" value="' + esc(p.waitingOn) + '">' +
+    '<div class="row"><div><label>Priority</label><select id="f_priority"><option></option>' + opts(c.priority, p.priority) + '</select></div><div><label>Data status</label><select id="f_dataStatus"><option></option>' + opts(c.dataStatus, p.dataStatus) + '</select></div></div>' +
+    '<label>Target date</label><input type="date" id="f_targetDate" value="' + esc(p.targetDate) + '">' +
     '<label>Pending data / items</label><input id="f_pendingData" value="' + esc(p.pendingData) + '"><label>Design basis</label><input id="f_designBasis" value="' + esc(p.designBasis) + '">' +
     '<div class="row"><div><label>SE PIC</label><input id="f_sePic" value="' + esc(p.sePic) + '"></div><div><label>Sales PIC</label><input id="f_salesPic" value="' + esc(p.salesPic) + '"></div></div>' +
     '<label>Remarks</label><textarea id="f_remarks">' + esc(p.remarks) + '</textarea><div class="btns"><button class="btn sec" id="cx">Cancel</button><button class="btn" id="go">Save details</button></div>');
